@@ -1,0 +1,198 @@
+rm -rf nat_gateway external_server internal_client test_logs
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -o nat_gateway nat_gateway.cpp
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -o external_server external_server.cpp
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -o internal_client internal_client.cpp
+
+==================================================================
+ SETUP: build and start external server + NAT gateway
+==================================================================
+  external_server running (pid 808) on TCP :9000, UDP :9001
+  nat_gateway running (pid 812): internal TCP :8000, UDP :8001, admin :8002, pool 40000-40050, idle 10s
+
+==================================================================
+ TEST 1: Multiple concurrent TCP clients
+==================================================================
+  --- TCP client 1 output ---
+  | [Client] TCP      : private 127.0.0.1:41374  ->  NAT gateway 127.0.0.1:8000
+  | [Client] Sending  : "Hello from TCP Client 1"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40001] Hello from TCP Client 1"
+  | [Client] PAT      : private 127.0.0.1:41374  ==>  public port 40001 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=tcp local_port=41374 public_port=40001 echo_ok=1
+  | [Client] Holding connection open (up to 30s) with no traffic...
+  --- TCP client 2 output ---
+  | [Client] TCP      : private 127.0.0.1:41364  ->  NAT gateway 127.0.0.1:8000
+  | [Client] Sending  : "Hello from TCP Client 2"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40000] Hello from TCP Client 2"
+  | [Client] PAT      : private 127.0.0.1:41364  ==>  public port 40000 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=tcp local_port=41364 public_port=40000 echo_ok=1
+  | [Client] Holding connection open (up to 30s) with no traffic...
+  Translations: client1 41374 -> 40001,  client2 41364 -> 40000
+  [PASS] TCP client 1 received its own echo (correct demux)
+  [PASS] TCP client 2 received its own echo (correct demux)
+  [PASS] Distinct public ports assigned = {40000, 40001}
+  [PASS] Private ports were translated (local != public)
+  [PASS] External server observed src ports 40000 and 40001 (not the private ports)
+
+==================================================================
+ TEST 2: Multiple concurrent UDP clients
+==================================================================
+  --- UDP client 1 output ---
+  | [Client] UDP      : private 127.0.0.1:38124  ->  NAT gateway 127.0.0.1:8001
+  | [Client] Sending  : "Hello from UDP Client 1"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40000] Hello from UDP Client 1"
+  | [Client] PAT      : private 127.0.0.1:38124  ==>  public port 40000 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=udp local_port=38124 public_port=40000 echo_ok=1
+  --- UDP client 2 output ---
+  | [Client] UDP      : private 127.0.0.1:59659  ->  NAT gateway 127.0.0.1:8001
+  | [Client] Sending  : "Hello from UDP Client 2"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40001] Hello from UDP Client 2"
+  | [Client] PAT      : private 127.0.0.1:59659  ==>  public port 40001 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=udp local_port=59659 public_port=40001 echo_ok=1
+  Translations: client1 38124 -> 40000,  client2 59659 -> 40001
+  [PASS] UDP client 1 got its own reply (exit 0, correct demux)
+  [PASS] UDP client 2 got its own reply (exit 0, correct demux)
+  [PASS] Distinct UDP public ports from the pool = {40000, 40001}
+  [PASS] External server observed UDP src ports 40000 and 40001
+
+==================================================================
+ TEST 3: Live PAT table via admin port 8002
+==================================================================
+  PAT Translation Table  (4 active mappings, idle timeout 10s)
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  | Proto | Internal IP:Port      | Public Port | External IP:Port      | Bytes In/Out    | Idle (s) | State       |
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  | TCP   | 127.0.0.1:41364       | 40000       | 127.0.0.1:9000        | 65/23           |      0.2 | ESTABLISHED |
+  | TCP   | 127.0.0.1:41374       | 40001       | 127.0.0.1:9000        | 65/23           |      0.2 | ESTABLISHED |
+  | UDP   | 127.0.0.1:38124       | 40000       | 127.0.0.1:9001        | 65/23           |      0.0 | ACTIVE      |
+  | UDP   | 127.0.0.1:59659       | 40001       | 127.0.0.1:9001        | 65/23           |      0.0 | ACTIVE      |
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  Public port pool 40000-40050:  TCP 49/51 free,  UDP 49/51 free
+
+  NAT Gateway Statistics
+    Active mappings      : 4  (TCP 2, UDP 2)
+    Mappings created     : 4
+    Mappings closed      : 0
+    Mappings expired     : 0  (idle timeout 10s)
+    Bytes in  (ext->int) : 260
+    Bytes out (int->ext) : 92
+    TCP pool free        : 49/51
+    UDP pool free        : 49/51
+  [PASS] Table lists exactly 4 active mappings (2 TCP + 2 UDP)
+  [PASS] TCP row: 127.0.0.1:41374 -> 40001 -> :9000
+  [PASS] TCP row: 127.0.0.1:41364 -> 40000 -> :9000
+  [PASS] UDP row: 127.0.0.1:38124 -> 40000 -> :9001
+  [PASS] UDP row: 127.0.0.1:59659 -> 40001 -> :9001
+  [PASS] Pool shows 49/51 free for both TCP and UDP
+
+==================================================================
+ TEST 4: Idle timeout (10s) and port reclamation
+==================================================================
+  Sleeping 11s with no traffic (TCP clients are still holding their connections)...
+  PAT Translation Table  (0 active mappings, idle timeout 10s)
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  | Proto | Internal IP:Port      | Public Port | External IP:Port      | Bytes In/Out    | Idle (s) | State       |
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  | (no active translations)                                                                                       |
+  +-------+-----------------------+-------------+-----------------------+-----------------+----------+-------------+
+  Public port pool 40000-40050:  TCP 51/51 free,  UDP 51/51 free
+
+  Gateway expiry log:
+  | [  10.287] [NAT] TCP EXPIRE  127.0.0.1:41364  <=>  public :40000  (idle 10.2s >= 10s, in/out 65/23 B)  -> port 40000 returned to TCP pool [50/51 free]
+  | [  10.287] [NAT] TCP EXPIRE  127.0.0.1:41374  <=>  public :40001  (idle 10.2s >= 10s, in/out 65/23 B)  -> port 40001 returned to TCP pool [51/51 free]
+  | [  10.287] [NAT] UDP EXPIRE  127.0.0.1:38124  <=>  public :40000  (idle 10.0s >= 10s, in/out 65/23 B)  -> port 40000 returned to UDP pool [50/51 free]
+  | [  10.287] [NAT] UDP EXPIRE  127.0.0.1:59659  <=>  public :40001  (idle 10.0s >= 10s, in/out 65/23 B)  -> port 40001 returned to UDP pool [51/51 free]
+  [PASS] PAT table is now empty (no TCP/UDP rows)
+  [PASS] All ports returned to the pool (TCP 51/51, UDP 51/51 free)
+  [PASS] Gateway logged 4 idle expirations (2 TCP + 2 UDP)
+  --- TCP client hold results ---
+  | [Client] Connection closed by gateway after 10.2s idle (PAT mapping expired)
+  | [Client] Connection closed by gateway after 10.2s idle (PAT mapping expired)
+  [PASS] Both held TCP clients saw the gateway close their expired connection
+  Reclamation proof: a new UDP client should be given the reclaimed port 40000
+  | [Client] UDP      : private 127.0.0.1:53389  ->  NAT gateway 127.0.0.1:8001
+  | [Client] Sending  : "Hello after reclamation"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40000] Hello after reclamation"
+  | [Client] PAT      : private 127.0.0.1:53389  ==>  public port 40000 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=udp local_port=53389 public_port=40000 echo_ok=1
+  [PASS] New client re-uses reclaimed public port 40000
+  Reclamation proof: a new TCP client should be given the reclaimed port 40000
+  | [Client] TCP      : private 127.0.0.1:42716  ->  NAT gateway 127.0.0.1:8000
+  | [Client] Sending  : "TCP after reclamation"
+  | [Client] Reply    : "[External Server saw src 127.0.0.1:40000] TCP after reclamation"
+  | [Client] PAT      : private 127.0.0.1:42716  ==>  public port 40000 (as observed by external server)
+  | [Client] Demux    : reply carries this client's own message - OK
+  | RESULT proto=tcp local_port=42716 public_port=40000 echo_ok=1
+  [PASS] New TCP client re-uses reclaimed public port 40000
+
+==================================================================
+ TEARDOWN
+==================================================================
+  --- Full NAT gateway log ---
+  | [   0.000] [NAT] Internal side : TCP :8000   UDP :8001
+  | [   0.000] [NAT] External side : TCP 127.0.0.1:9000   UDP 127.0.0.1:9001
+  | [   0.000] [NAT] PAT pool      : 40000-40050 (51 ports per protocol), idle timeout 10s
+  | [   0.000] [NAT] Admin         : stdin and TCP 127.0.0.1:8002  (commands: table | stats | help)
+  | [   0.000] [NAT] Gateway ready
+  | [   0.000] [NAT] stdin closed - admin commands remain available on TCP port 8002
+  | [   0.104] [NAT] TCP NEW   127.0.0.1:41364  ==>  public :40000  ==>  127.0.0.1:9000   [TCP pool 50/51 free]
+  | [   0.104] [NAT] TCP OUT   127.0.0.1:41364  ->  :40000  ->  127.0.0.1:9000  (23 bytes)
+  | [   0.105] [NAT] TCP IN    127.0.0.1:9000  ->  :40000  =>  127.0.0.1:41364  (65 bytes, demuxed)
+  | [   0.105] [NAT] TCP NEW   127.0.0.1:41374  ==>  public :40001  ==>  127.0.0.1:9000   [TCP pool 49/51 free]
+  | [   0.105] [NAT] TCP OUT   127.0.0.1:41374  ->  :40001  ->  127.0.0.1:9000  (23 bytes)
+  | [   0.105] [NAT] TCP IN    127.0.0.1:9000  ->  :40001  =>  127.0.0.1:41374  (65 bytes, demuxed)
+  | [   0.242] [NAT] UDP NEW   127.0.0.1:38124  ==>  public :40000  ==>  127.0.0.1:9001   [UDP pool 50/51 free]
+  | [   0.242] [NAT] UDP OUT   127.0.0.1:38124  ->  :40000  ->  127.0.0.1:9001  (23 bytes)
+  | [   0.242] [NAT] UDP IN    127.0.0.1:9001  ->  :40000  =>  127.0.0.1:38124  (65 bytes, demuxed)
+  | [   0.243] [NAT] UDP NEW   127.0.0.1:59659  ==>  public :40001  ==>  127.0.0.1:9001   [UDP pool 49/51 free]
+  | [   0.243] [NAT] UDP OUT   127.0.0.1:59659  ->  :40001  ->  127.0.0.1:9001  (23 bytes)
+  | [   0.243] [NAT] UDP IN    127.0.0.1:9001  ->  :40001  =>  127.0.0.1:59659  (65 bytes, demuxed)
+  | [   0.271] [NAT] admin query 'table' from 127.0.0.1:33870
+  | [   0.276] [NAT] admin query 'stats' from 127.0.0.1:33886
+  | [  10.287] [NAT] TCP EXPIRE  127.0.0.1:41364  <=>  public :40000  (idle 10.2s >= 10s, in/out 65/23 B)  -> port 40000 returned to TCP pool [50/51 free]
+  | [  10.287] [NAT] TCP EXPIRE  127.0.0.1:41374  <=>  public :40001  (idle 10.2s >= 10s, in/out 65/23 B)  -> port 40001 returned to TCP pool [51/51 free]
+  | [  10.287] [NAT] UDP EXPIRE  127.0.0.1:38124  <=>  public :40000  (idle 10.0s >= 10s, in/out 65/23 B)  -> port 40000 returned to UDP pool [50/51 free]
+  | [  10.287] [NAT] UDP EXPIRE  127.0.0.1:59659  <=>  public :40001  (idle 10.0s >= 10s, in/out 65/23 B)  -> port 40001 returned to UDP pool [51/51 free]
+  | [  11.294] [NAT] admin query 'table' from 127.0.0.1:43434
+  | [  11.320] [NAT] UDP NEW   127.0.0.1:53389  ==>  public :40000  ==>  127.0.0.1:9001   [UDP pool 50/51 free]
+  | [  11.320] [NAT] UDP OUT   127.0.0.1:53389  ->  :40000  ->  127.0.0.1:9001  (23 bytes)
+  | [  11.320] [NAT] UDP IN    127.0.0.1:9001  ->  :40000  =>  127.0.0.1:53389  (65 bytes, demuxed)
+  | [  11.327] [NAT] TCP NEW   127.0.0.1:42716  ==>  public :40000  ==>  127.0.0.1:9000   [TCP pool 50/51 free]
+  | [  11.327] [NAT] TCP OUT   127.0.0.1:42716  ->  :40000  ->  127.0.0.1:9000  (21 bytes)
+  | [  11.327] [NAT] TCP IN    127.0.0.1:9000  ->  :40000  =>  127.0.0.1:42716  (63 bytes, demuxed)
+  | [  11.327] [NAT] TCP CLOSE   127.0.0.1:42716  <=>  public :40000  (internal client closed connection, in/out 63/21 B)  -> port 40000 returned to TCP pool [51/51 free]
+  | [  11.331] [NAT] UDP CLOSE   127.0.0.1:53389  <=>  public :40000  (gateway shutting down, in/out 65/23 B)  -> port 40000 returned to UDP pool [51/51 free]
+  | [  11.331] [NAT] Gateway stopped. Final statistics:
+  | NAT Gateway Statistics
+  |   Active mappings      : 0  (TCP 0, UDP 0)
+  |   Mappings created     : 6
+  |   Mappings closed      : 2
+  |   Mappings expired     : 4  (idle timeout 10s)
+  |   Bytes in  (ext->int) : 388
+  |   Bytes out (int->ext) : 136
+  |   TCP pool free        : 51/51
+  |   UDP pool free        : 51/51
+  --- Full external server log ---
+  | [   0.000] [EXT] External echo server ready on TCP :9000 and UDP :9001
+  | [   0.215] [EXT] TCP connection from 127.0.0.1:40000
+  | [   0.215] [EXT] TCP data from 127.0.0.1:40000 : "Hello from TCP Client 2"
+  | [   0.215] [EXT] TCP connection from 127.0.0.1:40001
+  | [   0.215] [EXT] TCP data from 127.0.0.1:40001 : "Hello from TCP Client 1"
+  | [   0.352] [EXT] UDP datagram from 127.0.0.1:40000 : "Hello from UDP Client 1"
+  | [   0.353] [EXT] UDP datagram from 127.0.0.1:40001 : "Hello from UDP Client 2"
+  | [  10.398] [EXT] TCP connection from 127.0.0.1:40000 closed (Connection reset by peer)
+  | [  10.398] [EXT] TCP connection from 127.0.0.1:40001 closed (Connection reset by peer)
+  | [  11.430] [EXT] UDP datagram from 127.0.0.1:40000 : "Hello after reclamation"
+  | [  11.437] [EXT] TCP connection from 127.0.0.1:40000
+  | [  11.437] [EXT] TCP data from 127.0.0.1:40000 : "TCP after reclamation"
+  | [  11.437] [EXT] TCP connection from 127.0.0.1:40000 closed (Connection reset by peer)
+
+==================================================================
+ SUMMARY: 21 passed, 0 failed
+==================================================================
+  ALL 4 TEST SCENARIOS PASSED
+EXIT CODE: 0
